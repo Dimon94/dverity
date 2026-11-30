@@ -23,6 +23,7 @@ disable-model-invocation: true
 - 本地可逆交付自动收尾：在任务工作树验证通过后，若项目允许本地集成（未规定 `main` 仅经 PR/MR 前进），自动执行 `git-commit` + `git-rebase-main` 合回 `main`（含 `worktree.sh gc --apply` 回收任务树），无需人手触发；推送、建 PR、合并 PR（`git-push-pr`、`gh-merge-pr`）等远端动作仍只在用户明确要求时执行；用户说“推送远程”时按[推送远程](#推送远程)选路线。
 - 调度或实施带 tracker Issue 的任务时，开工同步置为 `In Progress`（并推升未开始的父 Spec/Epic）、待合入置为 `In Review`、验收合入后关闭直接 Issue 为 `Done` 并回读确认（`herdr-autopilot` 由脚本门禁自动执行；存在外部上线验收门时显式保留并说明原因）。
 - 已确认、可复用的失败教训：用 `postmortem` 记录。要从失败链路改进 agent 环境：用 `retro`。同一类错误在仓库里被纠正第二次：建议用户运行 `/correct`。
+- 拉子代理或委派任何 agent 前：按[选模型](#选模型)现读模型配置再分配。
 - 任务中途发现某个 skill 坏了：单独报告位置和原因，不悄悄绕过。
 
 ## 推送远程
@@ -96,6 +97,17 @@ disable-model-invocation: true
 ## 子代理
 
 大块读取、长输出、调研扇出交给子代理，主线只收摘要，按 `principle-guard-the-context-window`。子代理在当前任务的树里执行；同一时刻只有一个写者：并行的子代理只读，要写文件的子代理串行跑，它写时主线不写；真要并行写，就拆成票，各走各的树。拉了就自己审它的产物，写自己的总结，不转述。
+
+### 选模型
+
+每次拉子代理或委派 agent（原生子代理、跨 provider 委派、lane、审查 worker）前，现读 `/delivery-pipeline-setup` 维护的 `~/.config/delivery-pipeline/model-roles.json`，按它分配：
+
+1. 归类：按 `delivery-pipeline` 的 `references/frontier-lanes.md` Task Binding 表把任务对到 `work.<类型>`；只读调研对 `work.research`；审查对 `review.<implementation|whole-change>.<standards|spec>`。
+2. 启动：照该项的 `{agent, model, effort}` 起。`agent` 与当前会话同一 harness 时用原生子代理工具并传 `model`；不同时走宿主的跨 provider 委派。
+3. 换模型：启动失败或不可用时，按位置走该项的 `fallbacks`（审查用 `candidates`）；走完即算一次失败，报告后停下。
+4. 配置没覆盖的类型（如定位文件的检索、机械摘要）：按需求自选，回复写明选了什么、为什么。
+
+回复写明每个子代理命中的配置项，格式 `work.<类型> → <agent>/<model>/<effort>`。配置读不到或校验失败时，报告位置和原因，提示运行 `/delivery-pipeline-setup`，不凭记忆补模型。
 
 ## 回复
 
