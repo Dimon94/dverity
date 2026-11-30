@@ -44,6 +44,8 @@ spec 用代码写了 Interface 时，每条 `Ensures:` 也是一条验收，实�
 
 动手前先做减法：按运行时目录完整读取 `principle-subtract-before-you-add/SKILL.md` 和 `principle-laziness-protocol/SKILL.md`，列出本次范围内可删的现有复杂度（死代码、spec 没要求的校验、空壳引用），先删再加。
 
+切片前按 dimon-mode `SKILL.md` 的「吞吐检查点」在 todo 里写 4 项，按它决定串行、并行与委派。
+
 按可观察结果推进，每片调用 `bdd`，复用能区分正确和错误结果的检查。技术负责人需要委派时调用 `delegate-ticket`，交出基线和本片设计，收齐证据再集成。常跑类型检查和单个测试文件。
 
 这一片不是一眼能看完的几处编辑时（批量修改、迁移、分析、验证），按运行时目录完整读取 `principle-build-the-lever/SKILL.md`，先写能重跑的脚本、codemod 或生成器，用它完成或证明这片工作。

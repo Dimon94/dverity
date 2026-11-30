@@ -1,0 +1,6 @@
+interface:
+  display_name: "Prototype"
+  short_description: "Settle a design fork with a throwaway prototype and evidence"
+  default_prompt: "Use $prototype to settle this design fork with evidence."
+policy:
+  allow_implicit_invocation: true
