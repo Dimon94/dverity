@@ -13,6 +13,7 @@ disable-model-invocation: true
 - **总控只写账本与调度**：不改产品代码、不解冲突、不代输确认门（含 spec-preview confirm），发现工具链 bug 开 bugfix lane 去修；其余多 PR 门禁与复签规则按 [`autopilot-full.md`](../dimon-mode/playbooks/autopilot-full.md) 第 1、5、6 步执行。
 - **默认主窗口合一**：默认使用 `default` Herdr session；除非用户显式指定 `--session`，不为任务拆独立 session。
 - **账本白名单隔离**：只读取、回复、操作账本里已登记的 `agent` / `pane_id`；用户手工开的未登记 pane/agent 一律忽略。
+- **lane 归登记它的总控线程**：多个 T3 线程共用一份账本。`register` 把 lane 记到当前线程（取 T3 注入的 `T3CODE_THREAD_ID`）；`poll` 只报本线程的 lane，别的线程的只给 `other_threads` 计数；`watch`、`record-reply`、`set-stage`、`escalate`、`resolve` 碰别的线程的 lane 直接失败。用户的批复只转给本线程的 lane。换总控线程时，在新线程跑 `adopt --id <lane_id> --from <原线程 ID>` 接手，再重新 `watch`。
 - **模型按配置**：lane 的 harness、model、effort 只经 `launch` 从 delivery-pipeline 模型配置解析；`register` 拒绝未经 `launch` 启动的 pane。
 - **零抢焦点**：所有 workspace / tab / pane 操作携带 `--no-focus`，不依赖 `--current` 或 focused pane。
 - **一个 Epic 一个 workspace**：每个 Epic 独占一个 workspace，它的 Spec、ticket、bugfix lane 都落在这里；`place` 按 `--epic` 复用该 Epic 的 workspace，没有就新建；`register` 拒绝跨 Epic 共用或同 Epic 分散。
@@ -86,7 +87,7 @@ node scripts/autopilot.js poll
      --agent <agent_name> --pane <pane_id> --workspace <ws_id> --epic <Epic key> \
      --label "<中文简写[ 英文]>" [--keep-tab-label] \
      --worktree <任务工作树根目录> --base <实际合入的本地分支名>
-   node scripts/autopilot.js watch --id <lane_id> --thread <当前 T3 线程 ID>
+   node scripts/autopilot.js watch --id <lane_id>
    herdr agent prompt <agent_name> "<首条命令>"
    ```
 
@@ -143,7 +144,7 @@ node scripts/autopilot.js set-stage --id <lane_id> --stage done
 - `awaiting_merge` 队列：PR/MR 坐标与验收状态。
 - 用户在任意终端直接运行 `herdr` 即可查看并随时接管所有会话。
 
-Milestone 收口后接着派下一个 Milestone，不等用户催。若总控上下文已很大，先交接到新总控线程：交接摘要写账本位置、活跃 lane 和待办，新线程首轮跑 `poll --full`。不在同一线程无限续跑。
+Milestone 收口后接着派下一个 Milestone，不等用户催。若总控上下文已很大，先交接到新总控线程：交接摘要写账本位置、活跃 lane、原线程 ID 和待办；新线程对每条活跃 lane 跑 `adopt --id <lane_id> --from <原线程 ID>` 和 `watch --id <lane_id>`，再跑 `poll --full`。不在同一线程无限续跑。
 
 ## 上下文预算
 

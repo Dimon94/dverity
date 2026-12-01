@@ -13,6 +13,9 @@
 // - watch 把 lane 订阅给一个 T3 线程：当前状态记成基线，确保该线程的哨兵在跑（见 watch.js）。
 // - poll --thread 是哨兵的一拍：只看该线程订阅的 active lane，只报订阅后新出现的状态；读不到 state_change_seq 即失败。
 // - poll 把订阅了但哨兵已死的 lane 报进 unwatched。
+// - 每条 lane 归登记它的 T3 线程（owner_thread，取 --thread 或 T3CODE_THREAD_ID）。多个总控共用一份账本：
+//   poll 只报本线程的 lane，别的线程的只给计数；watch / record-reply / set-stage / escalate / resolve 碰别人的 lane 即失败。
+//   换总控线程只能经 adopt --id <lane> --from <原线程> 显式接手。
 // - set-stage --stage awaiting_merge 推进 issue 至 In Review（或保持进行中）并回读校验。
 // - set-stage --stage done 在登记的工作树和本地分支回收、pane 关闭后，同步关闭直接 issue 至 Done 并回读校验（写任务除非显式 --keep-issue-open --reason），再写入 done 并清理 watcher。--keep-tree --reason 只跳过树回收，pane 照关。
 // - poll 的 unreleased：status=done 但无 closed_at 且 pane 仍在，即绕过了 set-stage done。
@@ -163,6 +166,7 @@ function registerLane(ledger, opts) {
     pane: opts.pane || null,
     agent,
     stage,
+    owner_thread: opts.ownerThread,
     status: 'active',
     consecutive_replies: 0,
     max_consecutive_replies: maxReplies,
@@ -204,6 +208,53 @@ function requireLane(ledger, id) {
   const lane = ledger.lanes[id];
   if (!lane) throw new Error(`lane "${id}" not found in ledger`);
   return lane;
+}
+
+// 调用方是哪个总控线程。T3 Code 给线程 shell 注入 T3CODE_THREAD_ID；--thread 只给 T3 之外的调用方补身份。
+function callerThread(flags, env) {
+  const given = String(flags.thread || '').trim();
+  const injected = String(env.T3CODE_THREAD_ID || '').trim();
+  if (given && injected && given !== injected) {
+    throw new Error(`--thread ${given} 与本线程 T3CODE_THREAD_ID ${injected} 不符；总控只能以自己的线程身份操作 lane`);
+  }
+  const thread = given || injected;
+  if (!thread) {
+    throw new Error('缺少总控线程身份：在 T3 Code 线程里运行（自带 T3CODE_THREAD_ID），或传 --thread <线程 ID>');
+  }
+  return thread;
+}
+
+// 旧账本没有 owner_thread：沿用它当时订阅的唤醒线程；都没有就是无主，只能 adopt。
+function laneOwner(lane) {
+  return lane.owner_thread || lane.wake_thread || null;
+}
+
+// 共用账本的总控只能碰自己登记的 lane；接手别人的 lane 走 adopt。
+function requireOwnedLane(ledger, id, thread) {
+  const lane = requireLane(ledger, id);
+  const owner = laneOwner(lane);
+  if (owner !== thread) {
+    throw new Error(`lane "${lane.id}" 归线程 ${owner || '（无主）'}，不归本线程 ${thread}；` +
+      `确属交接时在本线程跑 adopt --id ${lane.id} --from ${owner || 'none'}`);
+  }
+  lane.owner_thread = owner;
+  return lane;
+}
+
+// 显式交接：--from 必须等于现有归属，防止顺手把别人的 lane 抢过来。旧线程的哨兵随订阅一起失效。
+function adoptLane(ledger, id, from, thread) {
+  const lane = requireLane(ledger, id);
+  const owner = laneOwner(lane);
+  const expected = String(from || '').trim();
+  if (!expected) throw new Error('adopt requires --from <原归属线程 ID，无主写 none>');
+  if (expected !== (owner || 'none')) {
+    throw new Error(`lane "${lane.id}" 现归 ${owner || 'none'}，与 --from ${expected} 不符；先确认是哪个线程在管它`);
+  }
+  lane.owner_thread = thread;
+  delete lane.wake_thread;
+  delete lane.woken_sig;
+  lane.updated_at = new Date().toISOString();
+  return { lane_id: lane.id, owner_thread: thread, previous_owner: owner, rewatch: `watch --id ${lane.id}` };
 }
 
 function recordReply(ledger, id, note) {
@@ -365,7 +416,7 @@ function noSeqError(lane) {
 function sentinelPoll(ledger, session, threadId, opts, runner = defaultHerdrRunner) {
   const mine = [];
   for (const lane of Object.values(ledger.lanes)) {
-    if (lane.wake_thread === threadId && !clearTerminalWatch(lane)) mine.push(lane);
+    if (lane.wake_thread === threadId && laneOwner(lane) === threadId && !clearTerminalWatch(lane)) mine.push(lane);
   }
   const out = { session, thread: threadId, status: 'quiet', watching: mine.length, needs_attention: [], missing: [] };
   const active = mine.filter((lane) => lane.status === 'active');
@@ -385,7 +436,7 @@ function sentinelPoll(ledger, session, threadId, opts, runner = defaultHerdrRunn
   return out;
 }
 
-function pollLanes(ledger, session, opts, runner = defaultHerdrRunner) {
+function pollLanes(ledger, session, thread, opts, runner = defaultHerdrRunner) {
   const observe = observer(session, opts, runner);
   const alive = opts.alive || (() => true);
   let panes = null;
@@ -395,8 +446,14 @@ function pollLanes(ledger, session, opts, runner = defaultHerdrRunner) {
     return panes.has(id);
   };
   const buckets = { working: [], needs_attention: [], escalated: [], awaiting_merge: [], missing: [], unchanged: [], unwatched: [], unreleased: [] };
+  let otherThreads = 0;
 
   for (const lane of Object.values(ledger.lanes)) {
+    // 别的总控线程登记的 lane 不归本线程分诊：只计数，不读尾部、不报身份，免得替别人回复或接手。
+    if (laneOwner(lane) !== thread) {
+      if (lane.status !== 'done') otherThreads += 1;
+      continue;
+    }
     // done 只能经 set-stage done 写入，它在 done 前关 pane 并盖 closed_at；没盖却 pane 还在，就是绕过了它。
     if (lane.status === 'done' && !lane.closed_at && livePane(lane.pane)) {
       buckets.unreleased.push(view(lane, { fix: `set-stage --id ${lane.id} --stage done（树要保留加 --keep-tree --reason）` }));
@@ -415,7 +472,7 @@ function pollLanes(ledger, session, opts, runner = defaultHerdrRunner) {
 
   const hasActionable = ['needs_attention', 'escalated', 'awaiting_merge', 'missing', 'unwatched', 'unreleased']
     .some((key) => buckets[key].length > 0);
-  return { session, status: hasActionable ? 'attention' : 'quiet', ...buckets };
+  return { session, thread, status: hasActionable ? 'attention' : 'quiet', ...buckets, other_threads: otherThreads };
 }
 
 function parseArgs(argv) {
@@ -468,11 +525,12 @@ function syncLaneIssueOnDone(lane, flags, issueSyncFn) {
 function runCli(argv, runner = defaultHerdrRunner, deps = {}) {
   const { command, flags } = parseArgs(argv);
   const issueSyncFn = deps.issueSync || syncIssueState;
+  const env = deps.env || process.env;
   if (!command || command === '--help' || command === '-h') {
     return {
       exitCode: 0,
       output: {
-        commands: ['init', 'place', 'launch', 'register', 'poll', 'watch', 'sentinel', 'record-reply', 'set-stage', 'sync-issue', 'escalate', 'resolve', 'list'],
+        commands: ['init', 'place', 'launch', 'register', 'poll', 'watch', 'sentinel', 'record-reply', 'set-stage', 'sync-issue', 'escalate', 'resolve', 'adopt', 'list'],
         default_session: DEFAULT_SESSION,
       },
     };
@@ -554,6 +612,7 @@ function runCli(argv, runner = defaultHerdrRunner, deps = {}) {
       issue: flags.issue,
       stage: flags.stage,
       maxReplies: flags['max-replies'],
+      ownerThread: callerThread(flags, env),
     });
     if ((flags.label !== undefined || flags['pane-label'] !== undefined) && !lane.pane) {
       throw new Error('--label / --pane-label requires --pane');
@@ -620,20 +679,20 @@ function runCli(argv, runner = defaultHerdrRunner, deps = {}) {
     opts.alive = deps.sentinelAlive || ((threadId) => sentinelAlive(ledgerPath, session, threadId));
     const snapshot = flags.thread
       ? sentinelPoll(ledger, session, String(flags.thread), opts, runner)
-      : pollLanes(ledger, session, opts, runner);
+      : pollLanes(ledger, session, callerThread(flags, env), opts, runner);
     saveLedger(ledgerPath, ledger);
     return { exitCode: 0, output: snapshot };
   }
 
   if (command === 'watch') {
-    const lane = requireLane(ledger, flags.id);
-    const threadId = String(flags.thread || '').trim();
-    if (!threadId) throw new Error('watch requires --thread <t3_thread_id>');
+    const threadId = callerThread(flags, env);
+    // 唤醒只送回归属线程：订阅别人的 lane 会把它的回调改投到本线程，造成串台。
+    const lane = requireOwnedLane(ledger, flags.id, threadId);
     if (lane.status !== 'active') {
       throw new Error(`lane "${lane.id}" is not active (status: ${lane.status})`);
     }
     // 注入了 waker 的调用方自带通道；默认通道缺环境时不许订阅。
-    if (!deps.waker) t3WakeEnv(deps.env);
+    if (!deps.waker) t3WakeEnv(env);
     // 订阅这一刻的状态总控已经知道，记成基线：哨兵只报之后的变化。
     const { bucket, sig } = observer(session, {}, runner)(lane);
     if (bucket === 'missing') throw new Error(`lane "${lane.id}" 的 agent 不在 Herdr 里；先 launch 再 watch`);
@@ -654,12 +713,14 @@ function runCli(argv, runner = defaultHerdrRunner, deps = {}) {
   }
 
   if (command === 'record-reply') {
+    requireOwnedLane(ledger, flags.id, callerThread(flags, env));
     const res = recordReply(ledger, flags.id, flags.note);
     saveLedger(ledgerPath, ledger);
     return { exitCode: res.allowed ? 0 : 2, output: res };
   }
 
   if (command === 'set-stage') {
+    requireOwnedLane(ledger, flags.id, callerThread(flags, env));
     if (flags.stage === 'done') {
       const reason = String(flags.reason || '').trim();
       for (const flag of ['keep-issue-open', 'keep-tree']) {
@@ -694,15 +755,23 @@ function runCli(argv, runner = defaultHerdrRunner, deps = {}) {
   }
 
   if (command === 'escalate') {
+    requireOwnedLane(ledger, flags.id, callerThread(flags, env));
     const lane = escalateLane(ledger, flags.id, flags.reason);
     saveLedger(ledgerPath, ledger);
     return { exitCode: 0, output: lane };
   }
 
   if (command === 'resolve') {
+    requireOwnedLane(ledger, flags.id, callerThread(flags, env));
     const lane = resolveLane(ledger, flags.id);
     saveLedger(ledgerPath, ledger);
     return { exitCode: 0, output: lane };
+  }
+
+  if (command === 'adopt') {
+    const output = adoptLane(ledger, flags.id, flags.from, callerThread(flags, env));
+    saveLedger(ledgerPath, ledger);
+    return { exitCode: 0, output };
   }
 
   throw new Error(`unknown command "${command}"`);

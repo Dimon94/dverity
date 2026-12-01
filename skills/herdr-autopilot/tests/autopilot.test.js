@@ -21,10 +21,15 @@ function stubIssueSync(issue, target) {
 }
 
 // T3 Code 给线程的 shell 注入 T3CODE_CLI_PATH；唤醒走 `t3 thread send`。
-const T3_ENV = { T3CODE_CLI_PATH: process.execPath };
+const T3_ENV = { T3CODE_CLI_PATH: process.execPath, T3CODE_THREAD_ID: 'thread-a' };
 
 function runCli(argv, runner, deps = {}) {
   return rawRunCli(argv, runner, { issueSync: stubIssueSync, env: T3_ENV, ...deps });
+}
+
+// 以某个 T3 总控线程的身份运行：T3 Code 给每个线程注入各自的 T3CODE_THREAD_ID。
+function asThread(thread, deps = {}) {
+  return { env: { ...T3_ENV, T3CODE_THREAD_ID: thread }, ...deps };
 }
 
 // 替身 planner 模拟 model_config.py：planning 配的是 claude / Opus 5.5。
@@ -523,20 +528,20 @@ test('watch subscribes a lane with its current state as baseline and keeps one s
   const spawner = (_script, cliArgs) => { spawned.push(cliArgs); return { pid: process.pid }; };
   const watch = (id, thread) => runCli(['watch', ...base, '--id', id, '--thread', thread], runner, { spawner }).output;
 
-  const first = watch('a', 'thread-1');
+  const first = watch('a', 'thread-a');
   assert.equal(first.watching, true);
   assert.equal(first.baseline, 'idle@5');
   assert.equal(first.sentinel.already_running, false);
   assert.deepEqual(spawned[0].slice(0, 1), ['sentinel']);
-  assert.ok(spawned[0].includes('thread-1'));
+  assert.ok(spawned[0].includes('thread-a'));
 
-  const second = watch('b', 'thread-1');
+  const second = watch('b', 'thread-a');
   assert.equal(second.baseline, null, 'a working lane has nothing to remember yet');
   assert.equal(second.sentinel.already_running, true);
   assert.equal(spawned.length, 1, 'one sentinel per thread, not one per lane');
 
   const lanes = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')).lanes;
-  assert.equal(lanes.a.wake_thread, 'thread-1');
+  assert.equal(lanes.a.wake_thread, 'thread-a');
   assert.equal(lanes.a.woken_sig, 'idle@5');
 });
 
@@ -548,11 +553,12 @@ test('watch refuses to subscribe when it could never wake the thread or tell a c
   let spawns = 0;
   const spawner = () => { spawns += 1; return { pid: process.pid }; };
   const idle = liveAgents(() => [{ name: 'carousel', agent_status: 'idle', state_change_seq: 1 }]);
-  const argv = ['watch', ...base, '--id', 'carousel', '--thread', 'thread-123'];
+  const argv = ['watch', ...base, '--id', 'carousel', '--thread', 'thread-a'];
 
   assert.throws(() => runCli(argv, idle, { env: {}, spawner }), /T3CODE_CLI_PATH/);
   assert.throws(() => runCli(argv, idle, { env: { T3CODE_CLI_PATH: '/nonexistent/t3' }, spawner }), /T3CODE_CLI_PATH/);
-  assert.throws(() => runCli(['watch', ...base, '--id', 'carousel'], idle, { spawner }), /requires --thread/);
+  assert.throws(() => runCli(['watch', ...base, '--id', 'carousel'], idle,
+    { env: { T3CODE_CLI_PATH: process.execPath }, spawner }), /缺少总控线程身份/);
   assert.throws(() => runCli(argv, liveAgents(() => []), { spawner }), /不在 Herdr/);
   const noSeq = liveAgents(() => [{ name: 'carousel', agent_status: 'idle' }]);
   assert.throws(() => runCli(argv, noSeq, { spawner }), /state_change_seq/);
@@ -566,8 +572,8 @@ test('watch refuses to subscribe when it could never wake the thread or tell a c
 test('sentinel poll reports only changes after subscription, only for its thread, and another poll cannot eat them', () => {
   const ledgerPath = makeTempLedger();
   const base = ['--ledger', ledgerPath];
-  runCli(['register', '--issue', 'JB-1', ...base, '--id', 'a', '--agent', 'auto-a', '--stage', 'pipeline']);
-  runCli(['register', '--issue', 'JB-2', ...base, '--id', 'b', '--agent', 'auto-b', '--stage', 'pipeline']);
+  runCli(['register', '--issue', 'JB-1', ...base, '--id', 'a', '--agent', 'auto-a', '--stage', 'pipeline'], undefined, asThread('t1'));
+  runCli(['register', '--issue', 'JB-2', ...base, '--id', 'b', '--agent', 'auto-b', '--stage', 'pipeline'], undefined, asThread('t2'));
   const seq = { a: 5, b: 3 };
   let agents = () => [
     { name: 'auto-a', agent_status: 'idle', state_change_seq: seq.a },
@@ -575,19 +581,19 @@ test('sentinel poll reports only changes after subscription, only for its thread
   ];
   const runner = (...args) => liveAgents(agents)(...args);
   const spawner = () => ({ pid: process.pid });
-  runCli(['watch', ...base, '--id', 'a', '--thread', 't1'], runner, { spawner });
-  runCli(['watch', ...base, '--id', 'b', '--thread', 't2'], runner, { spawner });
-  const tick = (thread) => runCli(['poll', ...base, '--thread', thread], runner).output;
-  const manual = () => runCli(['poll', ...base], runner, { sentinelAlive: () => true }).output;
+  runCli(['watch', ...base, '--id', 'a'], runner, asThread('t1', { spawner }));
+  runCli(['watch', ...base, '--id', 'b'], runner, asThread('t2', { spawner }));
+  const tick = (thread) => runCli(['poll', ...base, '--thread', thread], runner, asThread(thread)).output;
+  const manual = (thread) => runCli(['poll', ...base], runner, asThread(thread, { sentinelAlive: () => true })).output;
 
   // 订阅时的状态总控已经知道：不唤醒。
   const quiet = tick('t1');
   assert.equal(quiet.status, 'quiet');
   assert.equal(quiet.watching, 1);
 
-  // 共用账本的另一个总控先 poll 到了变化，t1 的哨兵照样要报。
+  // 共用账本的另一个总控先 poll 了一轮，t1 的哨兵照样要报。
   seq.a = 7;
-  assert.deepEqual(manual().needs_attention.map((l) => l.id).sort(), ['a', 'b']);
+  assert.deepEqual(manual('t2').needs_attention.map((l) => l.id), ['b']);
   const changed = tick('t1');
   assert.equal(changed.status, 'attention');
   assert.deepEqual(changed.needs_attention.map((l) => l.id), ['a'], 'lane b belongs to another thread');
@@ -597,7 +603,7 @@ test('sentinel poll reports only changes after subscription, only for its thread
   // 哨兵报过的，总控手动 poll 不再重报。
   seq.a = 9;
   assert.equal(tick('t1').status, 'attention');
-  assert.deepEqual(manual().unchanged.map((l) => l.id).sort(), ['a', 'b']);
+  assert.deepEqual(manual('t1').unchanged.map((l) => l.id), ['a']);
 
   // agent 消失也是变化；回到 working 后再消失要再报。
   const all = agents;
@@ -610,7 +616,7 @@ test('sentinel poll reports only changes after subscription, only for its thread
   assert.deepEqual(tick('t1').missing.map((l) => l.id), ['a']);
 
   // escalated 不唤醒，但哨兵仍要等它恢复。
-  runCli(['escalate', ...base, '--id', 'a', '--reason', 'needs human']);
+  runCli(['escalate', ...base, '--id', 'a', '--reason', 'needs human'], undefined, asThread('t1'));
   const parked = tick('t1');
   assert.equal(parked.status, 'quiet');
   assert.equal(parked.watching, 1);
@@ -620,6 +626,80 @@ test('sentinel poll reports only changes after subscription, only for its thread
   // 读不到状态序号就分不清变没变：失败，不能每拍都唤醒。
   agents = () => [{ name: 'auto-b', agent_status: 'idle' }];
   assert.throws(() => tick('t2'), /state_change_seq/);
+});
+
+// 现场：2026-12-01 folbi 总控 1bc07b94 与 JB-661 总控 c1131d57 共用 default 账本。
+// folbi 总控跑 poll --full 看到 JB-661 等批复，把用户给 folbi 的「通过」转给了 JB-661，
+// 又 watch 了 JB-661，之后 JB-661 的 WAKE 全进了 folbi 线程，并替它合了 PR。
+test('两个总控共用账本时，各自只看得见、只碰得到自己登记的 lane', () => {
+  const ledgerPath = makeTempLedger();
+  const base = ['--ledger', ledgerPath];
+  const folbi = 'folbi-thread';
+  const jb = 'jb661-thread';
+  runCli(['register', '--issue', 'JB-661', ...base, '--id', 'jb661', '--agent', 'jb661', '--stage', 'pipeline'], undefined, asThread(jb));
+  runCli(['register', '--issue', 'DD-60', ...base, '--id', 'folbi60', '--agent', 'folbi60', '--stage', 'tickets'], undefined, asThread(folbi));
+  const runner = liveAgents(() => [
+    { name: 'jb661', agent_status: 'idle', state_change_seq: 4 },
+    { name: 'folbi60', agent_status: 'working', state_change_seq: 2 },
+  ]);
+  const spawner = () => ({ pid: process.pid });
+  runCli(['watch', ...base, '--id', 'jb661'], runner, asThread(jb, { spawner }));
+
+  // folbi 总控的全量巡检里没有 JB-661，只知道别的线程还有 1 条在跑。
+  const seen = runCli(['poll', ...base, '--full'], runner, asThread(folbi, { sentinelAlive: () => false })).output;
+  const ids = ['working', 'needs_attention', 'escalated', 'awaiting_merge', 'missing', 'unchanged', 'unwatched', 'unreleased']
+    .flatMap((bucket) => seen[bucket].map((l) => l.id));
+  assert.deepEqual(ids, ['folbi60']);
+  assert.equal(seen.other_threads, 1);
+
+  // 回复、改阶段、升级、恢复、改订阅，碰 JB-661 一律失败，账本不变。
+  const before = fs.readFileSync(ledgerPath, 'utf8');
+  for (const argv of [
+    ['record-reply', '--id', 'jb661', '--note', '通过'],
+    ['set-stage', '--id', 'jb661', '--stage', 'awaiting_merge'],
+    ['escalate', '--id', 'jb661', '--reason', 'x'],
+    ['resolve', '--id', 'jb661'],
+    ['watch', '--id', 'jb661'],
+  ]) {
+    assert.throws(() => runCli([...argv.slice(0, 1), ...base, ...argv.slice(1)], runner, asThread(folbi, { spawner })),
+      /归线程 jb661-thread，不归本线程 folbi-thread/, argv[0]);
+  }
+  // 冒用别的线程 ID 也不行：--thread 必须和本线程注入的身份一致。
+  assert.throws(() => runCli(['watch', ...base, '--id', 'jb661', '--thread', jb], runner, asThread(folbi, { spawner })), /不符/);
+  assert.equal(fs.readFileSync(ledgerPath, 'utf8'), before);
+
+  // JB-661 的变化只唤醒它自己的总控。
+  assert.equal(runCli(['poll', ...base, '--thread', folbi], runner, asThread(folbi)).output.watching, 0);
+
+  // 确属交接：新线程用 adopt 显式接手，--from 必须写对原线程；旧订阅随之作废。
+  assert.throws(() => runCli(['adopt', ...base, '--id', 'jb661', '--from', 'someone'], runner, asThread(folbi)), /与 --from someone 不符/);
+  const adopted = runCli(['adopt', ...base, '--id', 'jb661', '--from', jb], runner, asThread(folbi)).output;
+  assert.equal(adopted.owner_thread, folbi);
+  assert.equal(runCli(['poll', ...base, '--thread', jb], runner, asThread(jb)).output.watching, 0);
+  assert.throws(() => runCli(['record-reply', ...base, '--id', 'jb661'], runner, asThread(jb)), /归线程 folbi-thread/);
+});
+
+// 旧账本的 lane 没有 owner_thread：沿用当时的唤醒线程；无主 lane 谁都不报，只能 adopt --from none。
+test('旧账本 lane 按唤醒线程认主，无主 lane 须显式 adopt', () => {
+  const ledgerPath = makeTempLedger();
+  const base = ['--ledger', ledgerPath];
+  runCli(['register', '--issue', 'JB-1', ...base, '--id', 'watched', '--agent', 'auto-a', '--stage', 'pipeline']);
+  runCli(['register', '--issue', 'JB-2', ...base, '--id', 'orphan', '--agent', 'auto-b', '--stage', 'pipeline']);
+  editLedger(ledgerPath, (lanes) => {
+    delete lanes.watched.owner_thread;
+    lanes.watched.wake_thread = 'old-thread';
+    delete lanes.orphan.owner_thread;
+  });
+  const runner = liveAgents(() => [
+    { name: 'auto-a', agent_status: 'idle', state_change_seq: 1 },
+    { name: 'auto-b', agent_status: 'idle', state_change_seq: 1 },
+  ]);
+  const mine = runCli(['poll', ...base], runner, asThread('old-thread', { sentinelAlive: () => true })).output;
+  assert.deepEqual(mine.needs_attention.map((l) => l.id), ['watched']);
+  assert.equal(mine.other_threads, 1);
+  assert.throws(() => runCli(['resolve', ...base, '--id', 'orphan'], runner, asThread('old-thread')), /无主/);
+  runCli(['adopt', ...base, '--id', 'orphan', '--from', 'none'], runner, asThread('new-thread'));
+  runCli(['resolve', ...base, '--id', 'orphan'], runner, asThread('new-thread'));
 });
 
 test('sentinel loop stays silent on unchanged ticks, wakes with the poll result inline, and exits when nothing is watched', () => {
@@ -699,7 +779,7 @@ test('poll flags subscribed lanes whose sentinel died as unwatched', () => {
     { name: 'auto-a', agent_status: 'working', state_change_seq: 5 },
     { name: 'auto-b', agent_status: 'working', state_change_seq: 6 },
   ]);
-  runCli(['watch', ...base, '--id', 'a', '--thread', 't1'], runner, { spawner: () => ({ pid: process.pid }) });
+  runCli(['watch', ...base, '--id', 'a', '--thread', 'thread-a'], runner, { spawner: () => ({ pid: process.pid }) });
   const asked = [];
   const poll = (alive) => runCli(['poll', ...base], runner, { sentinelAlive: (t) => { asked.push(t); return alive; } }).output;
 
@@ -709,8 +789,8 @@ test('poll flags subscribed lanes whose sentinel died as unwatched', () => {
 
   const orphaned = poll(false);
   assert.equal(orphaned.status, 'attention');
-  assert.deepEqual(orphaned.unwatched.map((l) => [l.id, l.thread]), [['a', 't1']]);
-  assert.deepEqual([...new Set(asked)], ['t1'], 'lanes nobody subscribed to are not flagged');
+  assert.deepEqual(orphaned.unwatched.map((l) => [l.id, l.thread]), [['a', 'thread-a']]);
+  assert.deepEqual([...new Set(asked)], ['thread-a'], 'lanes nobody subscribed to are not flagged');
 });
 
 // 期望值来源：用户纠正 e9bf46be-d564-4ec6-b871-31f573a5970a 调度期间 JB-512/JB-542/JB-548 全程留在 Backlog；
@@ -1264,13 +1344,13 @@ test('done and awaiting_merge lanes unsubscribe and the sentinel exits after the
     '--pane', 'p1', '--pane-only', '--label', '验收'], runner);
   runCli(['register', ...base, '--id', 'b', '--issue', 'JB-2', '--agent', 'auto-b', '--stage', 'pipeline']);
   for (const id of ['a', 'b']) {
-    runCli(['watch', ...base, '--id', id, '--thread', 't1'], runner, { spawner });
+    runCli(['watch', ...base, '--id', id, '--thread', 'thread-a'], runner, { spawner });
   }
   const setStage = (id, stage) => runCli(['set-stage', ...base, '--id', id, '--stage', stage], runner);
-  const poll = () => runCli(['poll', ...base, '--thread', 't1'], runner).output;
+  const poll = () => runCli(['poll', ...base, '--thread', 'thread-a'], runner).output;
   const changes = [];
   const result = runSentinel({
-    threadId: 't1',
+    threadId: 'thread-a',
     poll: () => {
       const snapshot = poll();
       changes.push(snapshot.watching);
