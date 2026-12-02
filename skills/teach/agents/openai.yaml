@@ -1,0 +1,5 @@
+interface:
+  display_name: "Teach"
+  short_description: "在工作区学一个概念，课件自带课程反馈"
+policy:
+  allow_implicit_invocation: false
