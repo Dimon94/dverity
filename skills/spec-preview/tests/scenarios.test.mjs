@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -19,7 +19,7 @@ const feedback = name => fileURLToPath(new URL(`fixtures/feedback-${name}.md`, i
 function previewSession(t, cwd = repo) {
   const home = mkdtempSync(join(tmpdir(), 'spec-preview-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const smywDir = resolve(process.env.SMYW_DIR || smywFixture);
+  const smywDir = realpathSync(process.env.SMYW_DIR || smywFixture);
   const renderer = join(smywDir, 'scripts', 'build.mjs');
   const { FORCE_COLOR, COLORTERM, ...testEnv } = process.env;
   const cache = join(home, 'cache');
