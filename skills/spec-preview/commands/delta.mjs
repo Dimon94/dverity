@@ -1,21 +1,25 @@
 // ==========================================================================
-// L4: 无锁定预览时，在缓存中生成 stage: done 的 v1。证据沿用原文，跳过 CopyLint。
+// L4: 无锁定预览时，在缓存中生成 stage: done 的 v1 plan.json 与 delta.html，返回 plan.json 绝对路径。
 // L5: 改动项 id 唯一。页面与节点双侧需截图，步骤与后端双侧需代码坐标。
 //     任一侧提供检查输出时，两侧均需提供。MissingEvidence 逐行列出缺项。
-// L6: 校验证据 → 排除已有 Spec 预览 → 核验目标 → 写入并渲染 → 核验产物。
+// L6: 校验证据 → 排除已有 Spec 预览 → 核验目标 → 写入并经 smyw --check 校验 → 写归档。
 //     同一 ref 可重跑并更新变更预览。实际锁定行由调用方按预览门判断。
 // ==========================================================================
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertPreviewTarget, previewDirectory } from '../preview-dir.mjs';
 import { PreviewError } from '../preview-error.mjs';
-import { renderPreview } from '../render.mjs';
+import { checkPreview } from '../render.mjs';
 
 const kinds = new Set(['page', 'node', 'step', 'backend']);
 const changes = new Set(['added', 'removed', 'modified']);
 const sides = ['before', 'after'];
 const nonempty = value => typeof value === 'string' && value.trim() !== '';
 const hasScreenshot = kind => kind === 'page' || kind === 'node';
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
+}
 
 function validateItems(items) {
   if (!Array.isArray(items) || items.length === 0) {
@@ -53,8 +57,8 @@ function missingEvidence({ id, kind, before, after }) {
 
 function isDeltaVersion(path) {
   try {
-    const spec = JSON.parse(readFileSync(path, 'utf8'));
-    return spec?.stage === 'done' && spec.version === 1;
+    const plan = JSON.parse(readFileSync(path, 'utf8'));
+    return plan?.stage === 'done' && plan.version === 1;
   } catch (error) {
     throw new PreviewError('BLOCKED', `无法核验预览文件 ${path}：${error.message}。请核对预览目录。`);
   }
@@ -65,9 +69,9 @@ function assertDeltaDirectory(directory) {
   const entries = readdirSync(directory);
   const isSpecPreview = entries.some(name => {
     if (/^feedback-v\d+\.(?:json|md)$/.test(name)) return true;
-    const archive = /^spec-v(\d+)\.json$/.exec(name);
+    const archive = /^plan-v(\d+)\.json$/.exec(name);
     if (archive && archive[1] !== '1') return true;
-    if (name !== 'spec.json' && !archive) return false;
+    if (name !== 'plan.json' && !archive) return false;
     return !isDeltaVersion(join(directory, name));
   });
   if (isSpecPreview) {
@@ -95,31 +99,50 @@ function extraIds(ids) {
 
 function deltaPage(item, nextId) {
   const { id, kind, change } = item;
-  const image = { type: 'image', ...evidenceFields(item, 'label') };
-  const unit = kind === 'page'
-    ? { id, change, ...evidenceFields(item, 'name') }
-    : { id: nextId(), name: id };
-  const child = kind === 'page' ? { id: nextId(), ...image } : { id, change, ...image };
-  return { ...unit, root: { id: nextId(), type: 'page', children: [child] } };
+  const before = evidenceText(kind, item.before);
+  const after = evidenceText(kind, item.after);
+  if (kind === 'page') {
+    return {
+      id, name: after, change, html: 'delta.html',
+      changes: [{ id: nextId(), type: change, title: after, note: before }],
+    };
+  }
+  return {
+    id: nextId(), name: id, html: 'delta.html',
+    changes: [{ id, type: change, title: after, note: before }],
+  };
 }
 
-function deltaSpec(ref, items, nextId) {
-  const spec = { title: `${ref.repo} · ${ref.issue}`, stage: 'done', version: 1, pages: [], flows: [], backend: [] };
+function deltaHtml(ref, items) {
+  const rows = items.map(item => [
+    `<section data-item="${escapeHtml(item.id)}">`,
+    `<h2>${escapeHtml(item.id)} (${escapeHtml(item.kind)} · ${escapeHtml(item.change)})</h2>`,
+    `<pre class="before">${escapeHtml(evidenceText(item.kind, item.before))}</pre>`,
+    `<pre class="after">${escapeHtml(evidenceText(item.kind, item.after))}</pre>`,
+    '</section>',
+  ].join('\n')).join('\n');
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(ref.repo)} · ${escapeHtml(ref.issue)}</title></head><body>${rows}</body></html>\n`;
+}
+
+function deltaPlan(ref, items, nextId) {
+  const plan = { title: `${ref.repo} · ${ref.issue}`, stage: 'done', version: 1, pages: [], flows: [], backend: [] };
   const steps = [];
   const backendItems = [];
   const context = [];
   for (const item of items) {
     const { id, kind, change } = item;
-    if (hasScreenshot(kind)) spec.pages.push(deltaPage(item, nextId));
+    if (hasScreenshot(kind)) plan.pages.push(deltaPage(item, nextId));
     if (kind === 'step') steps.push({ id, change, actor: 'system', ...evidenceFields(item, 'text') });
     if (kind === 'backend') backendItems.push({ id, change, kind: 'field', name: id, ...evidenceFields(item, 'note') });
-    // smyw 隐藏增删项缺席的一侧。用未标记的步骤保留两侧证据。
     if (change !== 'modified') context.push(deltaContext(item, nextId()));
   }
-  if (steps.length) spec.flows.push({ id: nextId(), name: '流程证据', steps });
-  if (context.length) spec.flows.push({ id: nextId(), name: '增删项证据', steps: context });
-  if (backendItems.length) spec.backend.push({ id: nextId(), kind: 'service', name: '后端证据', items: backendItems });
-  return spec;
+  if (!plan.pages.length) {
+    plan.pages.push({ id: nextId(), name: '变更摘要', html: 'delta.html' });
+  }
+  if (steps.length) plan.flows.push({ id: nextId(), name: '流程证据', steps });
+  if (context.length) plan.flows.push({ id: nextId(), name: '增删项证据', steps: context });
+  if (backendItems.length) plan.backend.push({ id: nextId(), kind: 'service', name: '后端证据', items: backendItems });
+  return plan;
 }
 
 function deltaContext(item, id) {
@@ -134,20 +157,19 @@ function deltaContext(item, id) {
 export function delta(ref, items) {
   const ids = validateItems(items);
   const directory = previewDirectory(ref);
-  const source = join(directory, 'spec.json');
-  const archive = join(directory, 'spec-v1.json');
-  const html = join(directory, 'preview.html');
+  const source = join(directory, 'plan.json');
+  const archive = join(directory, 'plan-v1.json');
+  const html = join(directory, 'delta.html');
   const targets = [source, archive, html];
   for (const target of targets) assertPreviewTarget(target, directory);
   assertDeltaDirectory(directory);
 
-  const spec = JSON.stringify(deltaSpec(ref, items, extraIds(ids)), null, 2) + '\n';
+  const plan = JSON.stringify(deltaPlan(ref, items, extraIds(ids)), null, 2) + '\n';
   mkdirSync(directory, { recursive: true });
-  writeFileSync(source, spec);
-  renderPreview(source, html);
+  writeFileSync(html, deltaHtml(ref, items));
+  writeFileSync(source, plan);
+  checkPreview(source);
+  writeFileSync(archive, plan);
   for (const target of targets) assertPreviewTarget(target, directory);
-  if (!existsSync(archive) || readFileSync(archive, 'utf8') !== spec) {
-    throw new PreviewError('BLOCKED', `smyw 未写入本轮归档 ${archive}。请核对归档后重试。`);
-  }
-  return html;
+  return source;
 }

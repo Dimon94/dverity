@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { PreviewError } from './preview-error.mjs';
 
 const skillGlossary = fileURLToPath(new URL('../../GLOSSARY.md', import.meta.url));
-const copyKeys = new Set(['name', 'label', 'text', 'note', 'items', 'columns', 'before', 'title', 'summary', 'q', 'versionNote']);
+const copyKeys = new Set(['name', 'label', 'text', 'note', 'items', 'columns', 'before', 'title', 'summary', 'q', 'triggerLabel']);
 const han = /\p{Script=Han}/u;
 const unspaced = /\p{Script=Han}[a-z]|[a-z][a-z0-9-]*\p{Script=Han}/iu;
 const word = /[a-z][a-z0-9-]*/gi;
@@ -60,9 +60,9 @@ function* copyFields(value, path, key) {
   }
 }
 
-function* previewProse(spec) {
-  for (const section of ['title', 'summary', 'changes', 'questions', 'versionNote', 'pages', 'flows', 'backend']) {
-    for (const [path, copy] of copyFields(spec?.[section], section, section)) {
+function* previewProse(plan) {
+  for (const section of ['title', 'summary', 'questions', 'pages', 'flows', 'backend']) {
+    for (const [path, copy] of copyFields(plan?.[section], section, section)) {
       const prose = copy.replace(/`[^`\n]*`|https?:\/\/[^\s，。；、]+/g, ' ');
       const terms = han.test(prose) ? (prose.match(word) ?? []).filter(term => !versionLabel.test(term)) : [];
       yield { path, prose, terms };
@@ -121,5 +121,5 @@ export function assertPreviewCopy(spec) {
     const issues = violations(field, known, forbidden);
     if (issues.length) errors.push(`${field.path}  ${issues.join('，')}`);
   }
-  if (errors.length) throw new PreviewError('CopyLint', `请修正 spec.json 中的文案后重试。\n${errors.join('\n')}`);
+  if (errors.length) throw new PreviewError('CopyLint', `请修正 plan.json 中的文案后重试。\n${errors.join('\n')}`);
 }

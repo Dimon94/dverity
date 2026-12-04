@@ -221,7 +221,7 @@ test('锁缺失、放错章节、版本不符或原始字节变更时只报 prev
 test('CLI 两种选项顺序都执行场景与预览检查', (t) => {
   const directory = fs.mkdtempSync(path.join(tmpdir(), 'check-tickets-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const source = path.join(directory, 'spec-v2.json');
+  const source = path.join(directory, 'plan-v2.json');
   const specPath = path.join(directory, 'spec.md');
   const ticketsPath = path.join(directory, 'tickets.md');
   fs.writeFileSync(source, preview);

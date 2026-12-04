@@ -7,11 +7,11 @@ import { assertPreviewTarget, previewDirectory } from '../preview-dir.mjs';
 
 export function confirm(ref, feedback) {
   const directory = previewDirectory(ref);
-  const source = join(directory, 'spec.json');
+  const source = join(directory, 'plan.json');
   assertPreviewTarget(source, directory);
   const version = readVersion(source);
   assertFeedbackConfirmed(feedback, version);
-  const archive = join(directory, `spec-v${version}.json`);
+  const archive = join(directory, `plan-v${version}.json`);
   assertPreviewTarget(archive, directory);
   const frozen = readEvidence(archive, '请先构建当前版本的 Spec 预览。');
   return { version, sha256: createHash('sha256').update(frozen).digest('hex') };

@@ -37,7 +37,7 @@ disable-model-invocation: true
 6. **核对。** 按下方票面格式写票草稿，保存到执行 agent 读不到的规划位置（目标项目仓库之外，或约定的规划产物位置且不被票引用）。重跑第 1 步的 `changes` 核对当前锁，再传入同一缓存目录中的锁定版归档。
 
    ```bash
-   node <本 Skill 目录>/scripts/check-tickets.js --require-scenarios --preview <spec-vN.json> <spec.md> <tickets.md>
+   node <本 Skill 目录>/scripts/check-tickets.js --require-scenarios --preview <plan-vN.json> <spec.md> <tickets.md>
    ```
 
    `error` 全部修完再继续。`overlap` 警告逐条处理：把共享部分前移到合同票，或写明为何接受合并冲突风险。接着逐场景做语义对账。并排读 Spec 的 Given / When / Then、相关 Ensures 和本票验收句，逐项指出票中哪句话能拒绝丢失该结果的实现。漏项或弱化的票按原票号退回；改变期望交需求作者裁决。完成条件是零 `error`、每项原结果在责任票可验收，且已记录 `waves` 与 `critical-path`。

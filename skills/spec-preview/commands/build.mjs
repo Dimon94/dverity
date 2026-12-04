@@ -1,19 +1,20 @@
 // ==========================================================================
-// L4: 成功时返回 preview.html 绝对路径，HTML 和版本归档由 smyw 生成。
-// L5: smyw 进程最多运行 10 秒。超时以 BLOCKED 退出。
-// L6: 先核验源路径，再读取正安全整数版本，核验写入路径后原样渲染。
+// L4: 校验文案与 smyw 方案结构后归档 plan-v<N>.json，成功返回 plan.json 绝对路径。
+// L5: smyw 校验进程最多运行 10 秒。超时或校验失败以 BLOCKED 退出，不写归档。
+// L6: 核验源路径 → 校验正整数版本与文案 → smyw serve --check → 写入原字节归档。
 // ==========================================================================
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertPreviewCopy } from '../copy-lint.mjs';
-import { requireSpecVersion } from '../feedback.mjs';
+import { requirePlanVersion } from '../feedback.mjs';
 import { assertPreviewTarget, previewDirectory } from '../preview-dir.mjs';
 import { PreviewError } from '../preview-error.mjs';
-import { renderPreview } from '../render.mjs';
+import { checkPreview } from '../render.mjs';
 
-function readSpec(path) {
+function readPlan(path) {
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    const bytes = readFileSync(path);
+    return { bytes, plan: JSON.parse(bytes.toString('utf8')) };
   } catch (error) {
     throw new PreviewError('BLOCKED', `无法读取 Spec 预览输入 ${path}：${error.message}`);
   }
@@ -21,13 +22,15 @@ function readSpec(path) {
 
 export function build(ref) {
   const directory = previewDirectory(ref);
-  const source = join(directory, 'spec.json');
-  const html = join(directory, 'preview.html');
+  const source = join(directory, 'plan.json');
   assertPreviewTarget(source, directory);
-  const spec = readSpec(source);
-  const version = requireSpecVersion(spec, source);
-  assertPreviewTarget(join(directory, `spec-v${version}.json`), directory);
-  assertPreviewTarget(html, directory);
-  assertPreviewCopy(spec);
-  return renderPreview(source, html);
+  const { bytes, plan } = readPlan(source);
+  const version = requirePlanVersion(plan, source);
+  const archive = join(directory, `plan-v${version}.json`);
+  assertPreviewTarget(archive, directory);
+  assertPreviewCopy(plan);
+  checkPreview(source);
+  writeFileSync(archive, bytes);
+  assertPreviewTarget(archive, directory);
+  return source;
 }

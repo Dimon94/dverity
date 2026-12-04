@@ -1,7 +1,7 @@
 // ==========================================================================
-// L4: 只写 compare/。锁定版按字节复制，审查结论保留原意并跳过 CopyLint。
+// L4: 只写 compare/。锁定版按字节复制，审查结论保留原意并跳过 CopyLint。返回 compare/plan.json。
 // L5: 页面和节点需截图，步骤和后端需代码坐标。计划外项至少提供一种证据。
-// L6: 核验锁和逐项证据后隔离渲染，发布新对比后清理旧确认版。
+// L6: 核验锁和逐项证据后隔离校验，发布新对比后清理旧确认版。
 // TEST: skills/spec-preview/tests/scenarios.test.mjs 的 S7、S8、S9
 // ==========================================================================
 import { createHash } from 'node:crypto';
@@ -11,7 +11,7 @@ import { readEvidence } from '../feedback.mjs';
 import { changeItems } from '../lib/change-items.cjs';
 import { assertPreviewTarget, previewDirectory } from '../preview-dir.mjs';
 import { PreviewError } from '../preview-error.mjs';
-import { renderPreview } from '../render.mjs';
+import { checkPreview } from '../render.mjs';
 
 const labels = new Map([
   ['match', '一致'], ['deviation', '偏差'], ['missing', '缺失'], ['extra', '计划外'],
@@ -19,18 +19,18 @@ const labels = new Map([
 const nonempty = value => typeof value === 'string' && value.trim() !== '';
 const hasCode = value => Array.isArray(value) && value.length > 0 && value.every(nonempty);
 
-function parseSpec(bytes, path) {
-  let spec;
+function parsePlan(bytes, path) {
+  let plan;
   try {
-    spec = JSON.parse(bytes);
+    plan = JSON.parse(bytes);
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     throw new PreviewError('BLOCKED', `无法解析 ${path}：${error.message}。请修正 JSON 后重试。`);
   }
-  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
     throw new PreviewError('BLOCKED', `${path} 的顶层须为 JSON 对象。请修正后重试。`);
   }
-  return spec;
+  return plan;
 }
 
 function readLocked(directory, lock, archive) {
@@ -40,11 +40,11 @@ function readLocked(directory, lock, archive) {
   if (createHash('sha256').update(bytes).digest('hex') !== lock.sha256) {
     throw new PreviewError('PreviewLockMismatch', `${path} 的 SHA-256 与锁定行不一致。请核对 Spec 锁定行。`);
   }
-  const spec = parseSpec(bytes, path);
-  if (spec.version !== lock.version) {
+  const plan = parsePlan(bytes, path);
+  if (plan.version !== lock.version) {
     throw new PreviewError('PreviewLockMismatch', `${path} 的版本与锁定行不一致。请核对 Spec 锁定行。`);
   }
-  return { bytes, spec };
+  return { bytes, plan };
 }
 
 function indexVerdicts(items, verdicts) {
@@ -111,7 +111,7 @@ function verdictText({ id, verdict, evidence, accepted }) {
 
 function staleArchives(directory, archive) {
   const stale = readdirSync(directory, { withFileTypes: true })
-    .filter(({ name }) => name !== archive && /^spec-v.*\.json$/.test(name));
+    .filter(({ name }) => name !== archive && /^plan-v.*\.json$/.test(name));
   return stale.map(entry => {
     const path = join(directory, entry.name);
     if (!entry.isFile()) throw new PreviewError('BLOCKED', `${path} 不是普通文件。请检查并移走该路径后重试。`);
@@ -119,9 +119,9 @@ function staleArchives(directory, archive) {
   });
 }
 
-export function renderCompare(parent, archive, frozen, spec) {
+export function renderCompare(parent, archive, frozen, plan) {
   const directory = join(parent, 'compare');
-  const files = [archive, 'spec.json', 'preview.html'];
+  const files = [archive, 'plan.json'];
   const verifyTargets = () => {
     assertPreviewTarget(directory, parent);
     if (lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink()) {
@@ -134,14 +134,14 @@ export function renderCompare(parent, archive, frozen, spec) {
   const stale = staleArchives(directory, archive);
   const staging = mkdtempSync(join(directory, '.render-'));
   try {
-    const source = join(staging, 'spec.json');
+    const source = join(staging, 'plan.json');
     writeFileSync(join(staging, archive), frozen);
-    writeFileSync(source, JSON.stringify(spec, null, 2));
-    renderPreview(source, join(staging, 'preview.html'));
+    writeFileSync(source, JSON.stringify(plan, null, 2) + '\n');
+    checkPreview(source);
     for (const file of files) renameSync(join(staging, file), join(directory, file));
     for (const path of stale) rmSync(path);
     verifyTargets();
-    return join(directory, 'preview.html');
+    return join(directory, 'plan.json');
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
@@ -149,9 +149,9 @@ export function renderCompare(parent, archive, frozen, spec) {
 
 export function compare(ref, lock, asBuilt, verdicts) {
   const directory = previewDirectory(ref);
-  const archive = `spec-v${lock.version}.json`;
-  const { bytes, spec: locked } = readLocked(directory, lock, archive);
-  const built = parseSpec(readEvidence(asBuilt, '请提供实现版 JSON。'), asBuilt);
+  const archive = `plan-v${lock.version}.json`;
+  const { bytes, plan: locked } = readLocked(directory, lock, archive);
+  const built = parsePlan(readEvidence(asBuilt, '请提供实现版 JSON。'), asBuilt);
   if (built.flows !== undefined && !Array.isArray(built.flows)) {
     throw new PreviewError('BLOCKED', `${asBuilt} 的 flows 须为数组。请修正后重试。`);
   }
@@ -159,9 +159,9 @@ export function compare(ref, lock, asBuilt, verdicts) {
   const byId = indexVerdicts(items, verdicts);
   assertEvidence(items, byId);
   const flow = verdictFlow(locked, built, [...byId.values()]);
-  const spec = { ...built, stage: 'done', version: lock.version + 1, flows: [...(built.flows ?? []), flow] };
+  const plan = { ...built, stage: 'done', version: lock.version + 1, flows: [...(built.flows ?? []), flow] };
   try {
-    return renderCompare(directory, archive, bytes, spec);
+    return renderCompare(directory, archive, bytes, plan);
   } catch (error) {
     if (error instanceof PreviewError || !error.code) throw error;
     throw new PreviewError('BLOCKED', `无法写入 ${join(directory, 'compare')}（${error.code}）。请核对缓存目录后重试。`);

@@ -2,10 +2,10 @@
 // L3
 //   COORD: skills/spec-preview/spec-preview.mjs
 //   POS: spec-preview 的契约脚本，解析 CLI 后调用 commands/<command>.mjs。
-//   INPUT: 目标项目根目录与下列位置参数。渲染入口由 smyw.mjs 解析。
+//   INPUT: 目标项目根目录与下列位置参数。smyw 校验与桥接入口由 smyw.mjs 解析。
 //   TEST: node skills/spec-preview/tests/check-skeleton.mjs；node --test skills/spec-preview/tests/{scenarios,change-items}.test.mjs
 // L4
-//   OUT: 成功退出 0，路径用绝对路径，版本用十进制，改动项用 JSON 数组。
+//   OUT: 成功退出 0，路径用绝对路径（plan.json），锁定行用 Preview: v<N> sha256:<hex>，改动项用 JSON 数组。
 //   FAIL: PreviewError 输出 <错误码>\t<说明> 到 stderr，退出 1。
 //   INVARIANT: 写入目标限于用户缓存。恢复在附件校验失败时保留原状。
 // L5
@@ -21,7 +21,6 @@
 // ==========================================================================
 import { init } from './commands/init.mjs';
 import { build } from './commands/build.mjs';
-import { apply } from './commands/apply.mjs';
 import { confirm } from './commands/confirm.mjs';
 import { changes } from './commands/changes.mjs';
 import { compare } from './commands/compare.mjs';
@@ -38,15 +37,14 @@ import { PreviewError } from './preview-error.mjs';
 /** @typedef {{ screenshot?: string, code?: string[], check?: string }} DeltaEvidence */
 
 const signatures = {
-  init:       { run: init,    args: ['ref'],                              format: String },
-  build:      { run: build,   args: ['ref'],                              format: String },
-  apply:      { run: apply,   args: ['ref', 'feedback'],                  format: String },
-  confirm:    { run: confirm, args: ['ref', 'feedback'],                  format: formatLock },
-  changes:    { run: changes, args: ['ref', 'lock'],                      format: JSON.stringify },
-  compare:    { run: compare, args: ['ref', 'lock', 'as-built', 'verdicts'], format: String },
-  delta:      { run: delta,   args: ['ref', 'items'],                     format: String },
-  rekey:      { run: rekey,   args: ['ref', 'ref'] },
-  restore:    { run: restore, args: ['ref', 'files'],                     format: String },
+  init:    { run: init,    args: ['ref'],                              format: String },
+  build:   { run: build,   args: ['ref'],                              format: String },
+  confirm: { run: confirm, args: ['ref', 'feedback'],                  format: formatLock },
+  changes: { run: changes, args: ['ref', 'lock'],                      format: JSON.stringify },
+  compare: { run: compare, args: ['ref', 'lock', 'as-built', 'verdicts'], format: String },
+  delta:   { run: delta,   args: ['ref', 'items'],                     format: String },
+  rekey:   { run: rekey,   args: ['ref', 'ref'] },
+  restore: { run: restore, args: ['ref', 'files'],                     format: String },
 };
 
 function formatLock({ version, sha256 }) {

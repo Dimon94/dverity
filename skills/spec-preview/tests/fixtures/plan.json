@@ -6,15 +6,11 @@
     {
       "id": "task-note",
       "name": "任务备注",
+      "path": "/tasks/note",
       "change": "added",
-      "root": {
-        "id": "note-page",
-        "type": "page",
-        "component": "TaskNotePage",
-        "children": [
-          { "id": "save-note", "type": "button", "label": "保存备注" }
-        ]
-      }
+      "changes": [
+        { "id": "save-note", "type": "added", "title": "保存备注" }
+      ]
     }
   ],
   "flows": [
@@ -22,7 +18,7 @@
       "id": "edit-note",
       "name": "编辑备注",
       "steps": [
-        { "id": "submit-note", "actor": "user", "text": "点击「保存备注」", "node": "save-note", "change": "added" }
+        { "id": "submit-note", "actor": "user", "text": "点击「保存备注」", "page": "task-note", "target": "save-note", "change": "added" }
       ]
     }
   ],

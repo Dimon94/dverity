@@ -2,32 +2,32 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { changeItems } from '../lib/change-items.cjs';
 
-test('整页增删及最外层节点按页面顺序返回，略过根节点和已认领节点的子项', () => {
-  const spec = { pages: [
-    { id: 'added-page', change: 'added', root: { children: [{ id: 'hidden', change: 'added' }] } },
-    { id: 'edited-page', change: 'modified', root: { id: 'root', change: 'modified', children: [
-      { id: 'panel', change: 'unchanged', children: [
-        { id: 'field', change: 'modified', children: [{ id: 'label', change: 'modified' }] },
-        { id: 'button', change: 'removed' },
-      ] },
-    ] }, overlays: [
-      { id: 'dialog', children: [{ id: 'close-dialog', change: 'added' }] },
-      { id: 'popover', change: 'removed', children: [{ id: 'hidden-link', change: 'removed' }] },
+test('整页增删及页面 changes 与 panels 按页面顺序返回，整页增删时跳过子项', () => {
+  const plan = { pages: [
+    { id: 'added-page', change: 'added', changes: [{ id: 'hidden', type: 'added' }] },
+    { id: 'edited-page', change: 'modified', changes: [
+      { id: 'keep', type: 'unchanged' },
+      { id: 'field', type: 'modified' },
+      { id: 'button', type: 'removed' },
+    ], panels: [
+      { id: 'dialog', change: 'added' },
+      { id: 'unchanged-drawer', change: 'unchanged' },
+      { id: 'popover', change: 'removed' },
     ] },
     { id: 'removed-page', change: 'removed' },
   ] };
-  assert.deepEqual(changeItems(spec), [
+  assert.deepEqual(changeItems(plan), [
     { id: 'added-page', kind: 'page', change: 'added' },
     { id: 'field', kind: 'node', change: 'modified' },
     { id: 'button', kind: 'node', change: 'removed' },
-    { id: 'close-dialog', kind: 'node', change: 'added' },
+    { id: 'dialog', kind: 'node', change: 'added' },
     { id: 'popover', kind: 'node', change: 'removed' },
     { id: 'removed-page', kind: 'page', change: 'removed' },
   ]);
 });
 
 test('整条流程增删和后端模块改动各算一项，其余流程和模块按子项返回', () => {
-  const spec = {
+  const plan = {
     flows: [
       { id: 'new-flow', change: 'added', steps: [{ id: 'hidden-step', change: 'added' }] },
       { id: 'edited-flow', change: 'modified', steps: [{ id: 'edit-step', change: 'modified' }, { id: 'keep-step', change: 'unchanged' }] },
@@ -40,7 +40,7 @@ test('整条流程增删和后端模块改动各算一项，其余流程和模�
       { id: 'last-module', items: [{ id: 'append-field', change: 'added' }] },
     ],
   };
-  assert.deepEqual(changeItems(spec), [
+  assert.deepEqual(changeItems(plan), [
     { id: 'new-flow', kind: 'step', change: 'added' },
     { id: 'edit-step', kind: 'step', change: 'modified' },
     { id: 'removed-flow', kind: 'step', change: 'removed' },
@@ -54,7 +54,7 @@ test('整条流程增删和后端模块改动各算一项，其余流程和模�
 test('没有改动时返回空数组', () => {
   assert.deepEqual(changeItems({}), []);
   assert.deepEqual(changeItems({
-    pages: [{ id: 'page', change: 'unchanged', root: { children: [{ id: 'node' }] } }],
+    pages: [{ id: 'page', change: 'unchanged', changes: [{ id: 'node', type: 'unchanged' }] }],
     flows: [{ id: 'flow', change: 'modified', steps: [{ id: 'step', change: 'unchanged' }] }],
     backend: [{ id: 'module', items: [{ id: 'field' }] }],
   }), []);

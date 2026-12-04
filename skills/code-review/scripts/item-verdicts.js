@@ -2,7 +2,7 @@
 // ========================================================================
 // L3 文件合同
 // COORD: skills/code-review/scripts/item-verdicts.js
-// INPUT: 已核锁的 smyw Spec 与 Spec 子代理的 ItemVerdict[]。
+// INPUT: 已核锁的 smyw plan.json 与 Spec 子代理的 ItemVerdict[]。
 // OUTPUT: Spec 轴的逐项 finding 与 verdict。CLI 同时回传原始结论供 compare 使用。
 // POS: code-review 拥有 P1 判定。证据齐全性归 spec-preview 的 compare。
 // DEPS: repo://skills/spec-preview/lib/change-items.cjs 的 changeItems。
@@ -13,7 +13,7 @@
 // OUT: 未接受的 deviation、missing、extra 各产生一条 P1。存在 P1 即 BLOCK。
 // FAIL: 输入不完整时抛出带 rule 的 Error。CLI 只写 stderr 并退出 2。
 // L5 参数合同
-// PARAM: <锁定版 spec.json> <verdicts.json>，均为文件路径。
+// PARAM: <锁定版 plan.json> <verdicts.json>，均为文件路径。
 // PAIR: extra 结论使用 extra:<短名>。accepted 为用户原话，纯空白视为未接受。
 // L6 过程合同
 // CHAIN: 以锁定版核对结论覆盖后输出判定。用户明确接受某项后重跑相同输入合同。
@@ -84,7 +84,7 @@ function readJson(path) {
 
 function main(args) {
   try {
-    if (args.length !== 2) fail('usage', '用法：node item-verdicts.js <锁定版 spec.json> <verdicts.json>');
+    if (args.length !== 2) fail('usage', '用法：node item-verdicts.js <锁定版 plan.json> <verdicts.json>');
     const [specPath, verdictsPath] = args;
     const spec = readJson(specPath);
     const verdicts = readJson(verdictsPath);

@@ -16,11 +16,11 @@ const digest = path => createHash('sha256').update(readFileSync(path)).digest('h
 function comparisonFiles(directory) {
   const compare = join(directory, 'compare');
   assertPreviewTarget(compare, directory);
-  const versions = readdirSync(compare).filter(name => /^spec-v.*\.json$/.test(name));
-  if (versions.length !== 1 || !/^spec-v[1-9]\d*\.json$/.test(versions[0])) {
+  const versions = readdirSync(compare).filter(name => /^plan-v.*\.json$/.test(name));
+  if (versions.length !== 1 || !/^plan-v[1-9]\d*\.json$/.test(versions[0])) {
     throw new PreviewError('BLOCKED', `${compare} 需要唯一的确认版 JSON。请重新生成对比页。`);
   }
-  const paths = [join(compare, versions[0]), join(compare, 'spec.json')];
+  const paths = [join(compare, versions[0]), join(compare, 'plan.json')];
   for (const path of paths) assertPreviewTarget(path, compare);
   return paths;
 }

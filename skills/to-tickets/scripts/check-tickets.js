@@ -321,7 +321,7 @@ function main(args) {
   }
   const [specPath, ticketPath] = args;
   if (!specPath || !ticketPath || previewPath === '' || previewPath?.startsWith('--')) {
-    console.error("usage: check-tickets.js [--require-scenarios] [--preview <spec-vN.json>] <spec.md> <tickets.md>");
+    console.error("usage: check-tickets.js [--require-scenarios] [--preview <plan-vN.json>] <spec.md> <tickets.md>");
     return 2;
   }
   let previewBytes;

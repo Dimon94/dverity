@@ -1,19 +1,16 @@
 {
   "title": "保存备注的真实交付",
-  "versionNote": "实现版",
+  "summary": "实现版",
   "stage": "implementing",
   "version": 1,
   "pages": [
     {
       "id": "task-note",
       "name": "任务备注",
-      "root": {
-        "id": "note-page",
-        "type": "page",
-        "children": [
-          { "id": "save-note", "type": "button", "label": "保存并关闭" }
-        ]
-      }
+      "path": "/tasks/note",
+      "changes": [
+        { "id": "save-note", "type": "modified", "title": "保存并关闭" }
+      ]
     }
   ],
   "flows": [
